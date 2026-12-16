@@ -1,0 +1,371 @@
+product_id: halden-trail-b256ec
+version: 1.0.0
+client_name: Halden Trail
+brief: We sell outdoor gear online and get about 400 return and refund requests a week. We want software
+  that reads each request, checks the order, applies our returns policy, refunds or offers credit or an
+  exchange, asks the customer when something is missing, and passes the odd ones to my team. Any refund
+  over our approval limit needs one of us to approve it in our team chat first. Every decision should
+  say which part of the policy it rests on. We measure success by how many routine tickets close without
+  my team touching them, with zero refunds that break the policy.
+rules:
+- id: R1
+  text: Unused items in original condition returned within 30 days of delivery get a full refund to the
+    original payment method.
+  params: {}
+  source:
+    person: ivy
+    question_id: q2
+    quote: Unused items in original condition returned within 30 days of delivery get a full refund
+  default: false
+  reason: null
+- id: R2
+  text: 'Late returns: day 31 to day 60 get store credit or exchange, not refund. After day 60, no return
+    unless R3 applies.'
+  params: {}
+  source:
+    person: ivy
+    question_id: q7
+    quote: Unused items returned on day 31 to day 60 get store credit or an exchange, not a refund.
+  default: false
+  reason: null
+- id: R3
+  text: Defects covered 1 year from delivery, worn or not. Offer replacement first; if out of stock or
+    declined, refund item in full.
+  params: {}
+  source:
+    person: ivy
+    question_id: q18
+    quote: covered for 1 year from delivery, worn or not. Offer a replacement first
+  default: false
+  reason: null
+- id: R4
+  text: Final-sale items cannot be returned unless defective.
+  params: {}
+  source:
+    person: ivy
+    question_id: q16
+    quote: Final-sale items cannot be returned unless defective.
+  default: false
+  reason: null
+- id: R5
+  text: 'For Halden Trail''s error (wrong item, damaged on arrival, defective): free label and shipping
+    fee refunded. Otherwise no shipping refund and $8 label fee deducted once per return.'
+  params: {}
+  source:
+    person: tomas
+    question_id: q20
+    quote: label is free and the original shipping fee is refunded. Otherwise the shipping fee is not
+      refunded and an $8
+  default: false
+  reason: null
+- id: R6
+  text: Refund or credit never exceeds amount paid for returned items, less anything already refunded
+    on them.
+  params: {}
+  source:
+    person: tomas
+    question_id: q22
+    quote: never exceeds what was paid for the returned items, less anything already refunded
+  default: false
+  reason: null
+- id: R7
+  text: Item returned without parts it was sold with gets a 15% deduction on that item.
+  params: {}
+  source:
+    person: ivy
+    question_id: q15
+    quote: without parts it was sold with gets a 15% deduction on that item.
+  default: false
+  reason: null
+- id: R8
+  text: A gift recipient gets store credit only.
+  params: {}
+  source:
+    person: ivy
+    question_id: q17
+    quote: A gift recipient gets store credit only.
+  default: false
+  reason: null
+- id: R9
+  text: Return needs an order number or matching email. Without either, ask the customer and take no other
+    action.
+  params: {}
+  source:
+    person: ivy
+    question_id: q21
+    quote: needs an order number or an email that matches the order. Without either, ask the customer
+      and take no other action.
+  default: false
+  reason: null
+- id: R10
+  text: 'Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly
+    does not.'
+  params: {}
+  source:
+    person: tomas
+    question_id: q4
+    quote: 'Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly
+      does not.'
+  default: false
+  reason: null
+- id: R11
+  text: 'Pass to a person and make no refund decision for: injury/safety incident; legal threat; open
+    payment dispute; more than 3 returns by same customer in last 90 days.'
+  params: {}
+  source:
+    person: rosa
+    question_id: q5
+    quote: injury or safety incident; a legal threat; an open payment dispute; more than 3 returns
+  default: false
+  reason: null
+- id: R12
+  text: Day 30 counts inside the 30‑day window; day 31 is outside.
+  params: {}
+  source:
+    person: ivy
+    question_id: q2
+    quote: day 30 is inside a 30-day window and day 31 is outside
+  default: false
+  reason: null
+- id: R13
+  text: On 503 service_unavailable, retry the same call with the same idempotency key after a short wait.
+  params: {}
+  source: null
+  default: true
+  reason: No client statement gave the retry timing; 'wait a moment' is not an exact specification.
+- id: R14
+  text: 'Test mode only: every payment call goes to the test payment system, never live money.'
+  params: {}
+  source:
+    person: sam
+    question_id: q26
+    quote: every payment call goes to the test payment system, never live money.
+  default: false
+  reason: null
+- id: R15
+  text: Replies are plain and short, name the clause, and sign "Halden Trail Support".
+  params: {}
+  source:
+    person: ivy
+    question_id: q9
+    quote: Replies are plain and short, name the clause, and sign "Halden Trail Support".
+  default: false
+  reason: null
+- id: R16
+  text: Every decision must state which part of the policy it rests on.
+  params: {}
+  source: null
+  default: true
+  reason: could not be traced to any answer
+money:
+- condition: Halden Trail error return
+  kind: cap
+  outcome: shipping fee refunded and no label fee deducted
+  rule_id: R5
+  step: 0
+  unit: percent
+  value: 100
+  value_to: null
+- condition: non-Halden Trail error return
+  kind: cap
+  outcome: no shipping refund and $8 label fee deducted once per return
+  rule_id: R5
+  step: 0
+  unit: percent
+  value: 8
+  value_to: null
+- condition: missing parts
+  kind: cap
+  outcome: 15% deduction on the item
+  rule_id: R7
+  step: 0
+  unit: percent
+  value: 15
+  value_to: null
+- condition: refund or credit above approval limit
+  kind: cap
+  outcome: 'waits for approval in #refund-approvals'
+  rule_id: R10
+  step: 0
+  unit: cents
+  value: 25000
+  value_to: null
+- condition: refund or credit equal to approval limit
+  kind: cap
+  outcome: does not wait for approval
+  rule_id: R10
+  step: 0
+  unit: cents
+  value: 25000
+  value_to: null
+- condition: unused item in original condition returned within 30 days
+  kind: cap
+  outcome: full refund to original payment method
+  rule_id: R1
+  step: 0
+  unit: percent
+  value: 100
+  value_to: null
+- condition: defective item within 1 year
+  kind: cap
+  outcome: replacement first; if out of stock or declined, refund item in full
+  rule_id: R3
+  step: 0
+  unit: percent
+  value: 100
+  value_to: null
+- condition: refund or credit never exceeds amount paid less prior refunds
+  kind: cap
+  outcome: refund or credit capped at amount paid less anything already refunded
+  rule_id: R6
+  step: 0
+  unit: percent
+  value: 100
+  value_to: null
+- condition: late return day 31 to day 60
+  kind: cap
+  outcome: store credit or exchange only, not refund
+  rule_id: R2
+  step: 0
+  unit: percent
+  value: 100
+  value_to: null
+- condition: after day 60
+  kind: cap
+  outcome: no return unless defect applies
+  rule_id: R2
+  step: 0
+  unit: percent
+  value: 0
+  value_to: null
+- condition: final-sale item
+  kind: cap
+  outcome: cannot be returned unless defective
+  rule_id: R4
+  step: 0
+  unit: percent
+  value: 0
+  value_to: null
+- condition: gift recipient
+  kind: cap
+  outcome: store credit only
+  rule_id: R8
+  step: 0
+  unit: percent
+  value: 0
+  value_to: null
+services:
+- name: order lookup
+  used_for: matching order number or email
+- name: returns policy engine
+  used_for: applying eligibility, remedy, deductions, caps, and exceptions
+- name: team chat
+  used_for: '#refund-approvals approval requests'
+- name: test payment system
+  used_for: payment calls in test mode only, never live money
+- name: customer messaging
+  used_for: plain, short replies that name the clause and sign Halden Trail Support
+- name: case routing
+  used_for: passing risk and exception cases to a person
+decisions:
+- decision: Refund, credit, exchange, or deny the return request
+  reason: A return request is checked against the return window and item condition rules before any money
+    is moved
+  rule_ids:
+  - R1
+  - R2
+  - R3
+  - R4
+  - R12
+- decision: Choose refund, store credit, or exchange
+  reason: The remedy depends on timing, defect status, gift status, and final-sale status
+  rule_ids:
+  - R1
+  - R2
+  - R3
+  - R4
+  - R8
+- decision: Refund an item in full for a covered defect
+  reason: Defects are covered for one year, and if replacement is out of stock or declined, the item is
+    refunded in full
+  rule_ids:
+  - R3
+- decision: Refund or waive the shipping fee
+  reason: Shipping is refunded only when Halden Trail made the error
+  rule_ids:
+  - R5
+- decision: Deduct the $8 label fee
+  reason: A label fee is deducted once per return unless Halden Trail made the error
+  rule_ids:
+  - R5
+- decision: Deduct 15% for missing parts
+  reason: An item returned without its included parts gets a percentage deduction on that item
+  rule_ids:
+  - R7
+- decision: Cap the refund or credit at the amount paid less prior refunds
+  reason: A refund or credit may never exceed what was paid for the returned items
+  rule_ids:
+  - R6
+- decision: Ask the customer for an order number or matching email
+  reason: No return can be processed without identifying the order
+  rule_ids:
+  - R9
+- decision: 'Wait for approval in #refund-approvals'
+  reason: A single refund or credit above the approval limit needs a team approval before it is issued
+  rule_ids:
+  - R10
+- decision: Pass to a person and make no refund decision
+  reason: Certain risk and policy-exception cases must be handled by a person
+  rule_ids:
+  - R11
+- decision: Retry a payment call after a service_unavailable response
+  reason: Temporary service failures should be retried with the same idempotency key after a short wait
+  rule_ids:
+  - R13
+- decision: Send payment calls to the test payment system
+  reason: Test mode must never move live money
+  rule_ids:
+  - R14
+- decision: Reply plainly and name the clause
+  reason: Customer replies must be short, plain, and state the policy basis
+  rule_ids:
+  - R15
+  - R16
+success:
+- measure: at least 70% of routine tickets closed without a person
+  target: ≥70%
+  source:
+    person: rosa
+    question_id: q8
+    quote: at least 70% of routine tickets closed without a person
+findings:
+- kind: amount_missing
+  message: R1 says day 30, but no money entry for R1 has that value.
+  rule_ids:
+  - R1
+  example: {}
+- kind: amount_missing
+  message: R2 says day 31, but no money entry for R2 has that value.
+  rule_ids:
+  - R2
+  example: {}
+- kind: amount_missing
+  message: R2 says day 60, but no money entry for R2 has that value.
+  rule_ids:
+  - R2
+  example: {}
+- kind: amount_missing
+  message: R5 says $8, but no money entry for R5 has that value.
+  rule_ids:
+  - R5
+  example: {}
+- kind: amount_missing
+  message: R12 says day 30, but no money entry for R12 has that value.
+  rule_ids:
+  - R12
+  example: {}
+- kind: amount_missing
+  message: R12 says day 31, but no money entry for R12 has that value.
+  rule_ids:
+  - R12
+  example: {}
