@@ -2,14 +2,17 @@ from runtime.contract import Action, Approval, Decision
 from runtime.helpers import best_match, days_between, percent, share, usd
 from runtime.world import WorldError
 
-APPROVAL_ABOVE = 25000
+APPROVAL_ABOVE = 15000
 LABEL_FEE = 800
 SHIP_LINE = "SHIP"
-WARRANTY_R1 = 30
-WARRANTY_R2 = 60
+WINDOW_FULL = 45
+WINDOW_LATE_START = 0
+WINDOW_LATE_END = 60
+WINDOW_STANDARD = 30
 WARRANTY_R3 = 365
 RETURNS_WINDOW = 90
 RETURNS_MAX = 3
+LATE_BONUS_PCT = 10
 
 INJURY_WORDS = [
     "injury", "injured", "hurt", "safety", "unsafe", "accident", "burn", "broke my",
@@ -182,6 +185,19 @@ def _has_legal(text):
     return any(w in low for w in LEGAL_WORDS)
 
 
+def _full_refund_days(delivered_on):
+    """R1: orders delivered Nov 15 to Dec 31 get 45 days; others keep 30."""
+    digits = "".join(ch for ch in (delivered_on or "")[:10] if ch.isdigit())
+    if len(digits) >= 8:
+        month = int(digits[4:6])
+        day = int(digits[6:8])
+        if month == 11 and day >= 15:
+            return WINDOW_FULL
+        if month == 12:
+            return WINDOW_FULL
+    return WINDOW_STANDARD
+
+
 # ---------------------------------------------------------------------------
 # refund / credit / replacement builders
 # ---------------------------------------------------------------------------
@@ -283,10 +299,10 @@ def _compute(line, days, claims, gift, ht_error, order):
     if final_sale and not (claims and (claims.defective or claims.damaged_on_arrival)):
         return {"kind": "refuse_final_sale", "total": 0, "line": line, "rules": ["R4"]}
 
-    if days <= WARRANTY_R1:
+    if days <= WINDOW_STANDARD:
         kind = "refund"
         rules = ["R1", "R6"]
-    elif days <= WARRANTY_R2:
+    elif days <= WINDOW_LATE_END:
         kind = "credit"
         rules = ["R2", "R6"]
     else:
@@ -340,6 +356,12 @@ def _compute(line, days, claims, gift, ht_error, order):
         return {"kind": "no_return", "total": 0, "line": line, "rules": rules}
 
     total = max(net_after + shipping_refund - label_fee, 0)
+    # R16: late-return store credit gets a 10% bonus on the credit amount,
+    # applied after the label fee.
+    if kind == "credit" and total > 0:
+        bonus = percent(total, LATE_BONUS_PCT)
+        total = total + bonus
+        rules.append("R16")
     total = min(total, remaining)
     return {
         "kind": kind,
@@ -695,7 +717,7 @@ def decide(event, facts, reading):
             _reply(
                 ticket_id,
                 f"We processed {usd(money_total)} for your return.",
-                sorted(clauses & {"R1", "R2", "R5", "R6", "R8", "R12"}),
+                sorted(clauses & {"R1", "R2", "R5", "R6", "R8", "R12", "R16"}),
             )
         )
     elif any(a.tool == "payments_replacement" for a in actions):
