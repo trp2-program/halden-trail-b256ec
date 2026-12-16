@@ -123,6 +123,21 @@ def _write(tool, args, key, else_on=None, else_actions=None):
     return Action(**kwargs)
 
 
+def _transient(tool, args, key, retries=2):
+    """R14: retry the same call with the same idempotency key when the desk is unavailable."""
+    inner = _write(tool, args, key)
+    action = inner
+    for _ in range(retries):
+        action = _write(
+            tool,
+            args,
+            key,
+            else_on=["service_unavailable"],
+            else_actions=[inner],
+        )
+    return action
+
+
 def _as_int(value, default=0):
     if value is None or isinstance(value, bool):
         return default
@@ -149,16 +164,18 @@ def _as_list(value):
 
 
 def _note(ticket_id, text, about):
-    return _write("helpdesk_note", {"ticket_id": ticket_id, "text": text}, ["note", ticket_id, about])
+    return _transient(
+        "helpdesk_note", {"ticket_id": ticket_id, "text": text}, ["note", ticket_id, about]
+    )
 
 
 def _reply(ticket_id, text, rules):
     body = f"{text} ({', '.join(rules) if rules else 'R13'})\nHalden Trail Support"
-    return _write("helpdesk_reply", {"ticket_id": ticket_id, "text": body}, ["reply", ticket_id])
+    return _transient("helpdesk_reply", {"ticket_id": ticket_id, "text": body}, ["reply", ticket_id])
 
 
 def _status(ticket_id, status):
-    return _write(
+    return _transient(
         "helpdesk_set_status",
         {"ticket_id": ticket_id, "status": status},
         ["status", ticket_id, status],
@@ -713,7 +730,7 @@ def on_error(event, message):
     ticket_id = payload.get("ticket_id") or payload.get("id")
     if not ticket_id:
         return Decision(actions=[], summary="could not handle", clauses=[])
-    # R14: a 503 is transient; the same note is safe to repeat with its idempotency key.
+    # R14: a 503 is transient; the same note and status are safe to repeat with their keys.
     note = _note(ticket_id, "The software could not finish this case (R11, R14).", "error")
     status = _status(ticket_id, "with_person")
     return Decision(
