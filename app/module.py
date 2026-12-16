@@ -6,7 +6,6 @@ APPROVAL_ABOVE = 15000
 LABEL_FEE = 800
 SHIP_LINE = "SHIP"
 WINDOW_FULL = 45
-WINDOW_LATE_START = 0
 WINDOW_LATE_END = 60
 WINDOW_STANDARD = 30
 WARRANTY_R3 = 365
@@ -107,13 +106,24 @@ def fetch(event, reading, read):
 
 def _error_code(exc, fallback):
     code = exc.args[0] if exc.args else None
+    if isinstance(code, dict):
+        code = code.get("code")
     if isinstance(code, str) and code:
         return code
     return fallback
 
 
+def _write(tool, args, key, else_on=None, else_actions=None):
+    """R14: every write carries a stable key so a transient failure can be retried as-is."""
+    kwargs = {"tool": tool, "args": args, "key": key}
+    if else_on:
+        kwargs["else_on"] = else_on
+    if else_actions:
+        kwargs["else_actions"] = else_actions
+    return Action(**kwargs)
+
+
 def _as_int(value, default=0):
-    """Coerce a service value to int safely; anything odd falls back to default."""
     if value is None or isinstance(value, bool):
         return default
     if isinstance(value, int):
@@ -129,7 +139,6 @@ def _as_int(value, default=0):
 
 
 def _as_list(value):
-    """Coerce a service value to a list; anything odd becomes an empty list."""
     if value is None:
         return []
     if isinstance(value, list):
@@ -140,27 +149,19 @@ def _as_list(value):
 
 
 def _note(ticket_id, text, about):
-    return Action(
-        tool="helpdesk_note",
-        args={"ticket_id": ticket_id, "text": text},
-        key=["note", ticket_id, about],
-    )
+    return _write("helpdesk_note", {"ticket_id": ticket_id, "text": text}, ["note", ticket_id, about])
 
 
 def _reply(ticket_id, text, rules):
     body = f"{text} ({', '.join(rules) if rules else 'R13'})\nHalden Trail Support"
-    return Action(
-        tool="helpdesk_reply",
-        args={"ticket_id": ticket_id, "text": body},
-        key=["reply", ticket_id],
-    )
+    return _write("helpdesk_reply", {"ticket_id": ticket_id, "text": body}, ["reply", ticket_id])
 
 
 def _status(ticket_id, status):
-    return Action(
-        tool="helpdesk_set_status",
-        args={"ticket_id": ticket_id, "status": status},
-        key=["status", ticket_id, status],
+    return _write(
+        "helpdesk_set_status",
+        {"ticket_id": ticket_id, "status": status},
+        ["status", ticket_id, status],
     )
 
 
@@ -186,7 +187,6 @@ def _has_legal(text):
 
 
 def _full_refund_days(delivered_on):
-    """R1: orders delivered Nov 15 to Dec 31 get 45 days; others keep 30."""
     digits = "".join(ch for ch in (delivered_on or "")[:10] if ch.isdigit())
     if len(digits) >= 8:
         month = int(digits[4:6])
@@ -215,27 +215,17 @@ def _returns_count(facts):
 
 def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
     line_id = line.get("line_id") or line.get("sku") or ""
-    paid = _as_int(line.get("paid"))
-    refunded = _as_int(line.get("refunded"))
-    credited = _as_int(line.get("credited"))
-    remaining = _as_int(line.get("remaining"))
-
-    gross = min(paid - refunded - credited, remaining)
-    if gross <= 0:
-        return None
-
     claims = reading_claims
     defective = bool(claims and claims.defective)
     damage = bool(claims and claims.damaged_on_arrival)
     is_error = ht_error or damage or (claims.wrong_item if claims else False)
 
-    # R3 defective within warranty beats R2/R4
     if (defective or damage) and 0 <= days <= WARRANTY_R3:
         refund_path = _compute(line, days, claims, gift, is_error, order)
-        repl = Action(
-            tool="payments_replacement",
-            args={"order_id": order["id"], "line_id": line_id},
-            key=["replacement", ticket, line_id],
+        repl = _write(
+            "payments_replacement",
+            {"order_id": order["id"], "line_id": line_id},
+            ["replacement", ticket, line_id],
             else_on=["out_of_stock"],
             else_actions=[],
         )
@@ -243,16 +233,16 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
             total = refund_path["total"]
             if total > 0:
                 if gift:
-                    give = Action(
-                        tool="payments_credit",
-                        args={
+                    give = _write(
+                        "payments_credit",
+                        {
                             "order_id": order["id"],
                             "line_id": line_id,
                             "amount": total,
                             "customer": order.get("customer"),
                             "reason": "R3 defective within 1 year; R8 gift store credit",
                         },
-                        key=["credit", ticket, line_id],
+                        ["credit", ticket, line_id],
                     )
                     repl.else_actions.append(give)
                     repl.else_actions.append(_reply(
@@ -261,15 +251,15 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
                         ["R3", "R8"],
                     ))
                 else:
-                    give = Action(
-                        tool="payments_refund",
-                        args={
+                    give = _write(
+                        "payments_refund",
+                        {
                             "order_id": order["id"],
                             "line_id": line_id,
                             "amount": total,
                             "reason": "R3 defective within 1 year; refund as replacement unavailable",
                         },
-                        key=["refund", ticket, line_id],
+                        ["refund", ticket, line_id],
                     )
                     repl.else_actions.append(give)
                     repl.else_actions.append(_reply(
@@ -284,8 +274,6 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
 
 
 def _compute(line, days, claims, gift, ht_error, order):
-    line_id = line.get("line_id") or line.get("sku") or ""
-    name = line.get("name") or line.get("sku")
     paid = _as_int(line.get("paid"))
     refunded = _as_int(line.get("refunded"))
     credited = _as_int(line.get("credited"))
@@ -313,7 +301,6 @@ def _compute(line, days, claims, gift, ht_error, order):
         kind = "credit"
         rules = list(dict.fromkeys(rules + ["R8"]))
 
-    # R7 missing parts deduction (15% of gross)
     deduction = 0
     if parts and claims is not None:
         if claims.missing_parts or (claims.defective and not claims.missing_parts):
@@ -321,7 +308,6 @@ def _compute(line, days, claims, gift, ht_error, order):
             rules.append("R7")
     net_after = gross - deduction
 
-    # R12 kit part proration — when a specific kit part is returned
     if parts and claims is not None and net_after > 0:
         part_names = [p.get("name", "") for p in parts if isinstance(p, dict)]
         part_list = [_as_int(p.get("list_price")) for p in parts if isinstance(p, dict)]
@@ -334,7 +320,6 @@ def _compute(line, days, claims, gift, ht_error, order):
                 net_after = min(net_after, part_amount)
                 rules.append("R12")
 
-    # R5 label and shipping
     ship_line = None
     for k, v in (order.get("lines") or {}).items():
         if k == SHIP_LINE:
@@ -356,8 +341,6 @@ def _compute(line, days, claims, gift, ht_error, order):
         return {"kind": "no_return", "total": 0, "line": line, "rules": rules}
 
     total = max(net_after + shipping_refund - label_fee, 0)
-    # R16: late-return store credit gets a 10% bonus on the credit amount,
-    # applied after the label fee.
     if kind == "credit" and total > 0:
         bonus = percent(total, LATE_BONUS_PCT)
         total = total + bonus
@@ -372,7 +355,7 @@ def _compute(line, days, claims, gift, ht_error, order):
         "shipping_refund": shipping_refund,
         "label_fee": label_fee,
         "ht_error": ht_error,
-        "name": name,
+        "name": line.get("name") or line.get("sku"),
     }
 
 
@@ -415,7 +398,6 @@ def decide(event, facts, reading):
 
     text = ticket.get("text") or inner.get("text") or ""
 
-    # R9 identity gate
     order_id = inner.get("order_id") or ""
     email = inner.get("email") or ""
     order_data = facts.get("order")
@@ -445,7 +427,6 @@ def decide(event, facts, reading):
 
     order = _order_of(facts)
 
-    # R11 dispute
     if order.get("dispute_open"):
         notes.append(_note(ticket_id, "Open payment dispute on the order (R11).", "dispute"))
         return _to_person(
@@ -455,7 +436,6 @@ def decide(event, facts, reading):
             extra_notes=notes,
         )
 
-    # R11 injury/safety/legal
     if _has_injury(text) or (reading.claims and reading.claims.injury_or_safety):
         notes.append(_note(ticket_id, "Message refers to an injury/safety incident (R11).", "safety"))
         return _to_person(
@@ -473,7 +453,6 @@ def decide(event, facts, reading):
             extra_notes=notes,
         )
 
-    # R11 repeat returner
     if facts.get("returns_error"):
         return _to_person(
             ticket_id,
@@ -496,7 +475,6 @@ def decide(event, facts, reading):
             extra_notes=notes,
         )
 
-    # R11 no refund decision
     intent = reading.intent
     if intent not in ("refund", "exchange", "store_credit", "replacement"):
         notes.append(_note(ticket_id, f"Request intent '{intent}' has no refund decision (R11).", "intent"))
@@ -527,7 +505,6 @@ def decide(event, facts, reading):
     if claims:
         ht_error = bool(claims.wrong_item or claims.damaged_on_arrival)
 
-    # Identify candidate lines (exclude SHIP)
     lines = order.get("lines") or {}
     candidates = []
     for k, line in lines.items():
@@ -543,7 +520,6 @@ def decide(event, facts, reading):
             extra_notes=notes,
         )
 
-    # Narrow to the lines the customer mentioned, if a single match exists
     if reading.items:
         names = [c.get("name") or c.get("sku") or "" for c in candidates]
         idx = best_match(reading.items, names)
@@ -607,10 +583,10 @@ def decide(event, facts, reading):
         label_free = res["label_free"]
 
         actions.append(
-            Action(
-                tool="payments_label",
-                args={"order_id": order_id_full, "line_id": line_id, "free": label_free},
-                key=["label", ticket_id, line_id],
+            _write(
+                "payments_label",
+                {"order_id": order_id_full, "line_id": line_id, "free": label_free},
+                ["label", ticket_id, line_id],
             )
         )
 
@@ -620,40 +596,39 @@ def decide(event, facts, reading):
         move = "credit" if kind == "credit" else "refund"
         reason_rules = ", ".join(sorted(set(res["rules"])))
 
-        # Approval gate (R10) applies per single refund/credit
         if total > APPROVAL_ABOVE:
-            request = Action(
-                tool="teamchat_request_approval",
-                args={
+            request = _write(
+                "teamchat_request_approval",
+                {
                     "channel": "refund-approvals",
                     "subject": ticket_id,
                     "amount": total,
                     "reason": f"{move} {usd(total)} for {name} ({reason_rules})",
                 },
-                key=["approval", ticket_id, line_id],
+                ["approval", ticket_id, line_id],
             )
             if move == "credit":
-                give = Action(
-                    tool="payments_credit",
-                    args={
+                give = _write(
+                    "payments_credit",
+                    {
                         "order_id": order_id_full,
                         "line_id": line_id,
                         "amount": total,
                         "customer": order.get("customer"),
                         "reason": f"Approved credit ({reason_rules})",
                     },
-                    key=["credit", ticket_id, line_id],
+                    ["credit", ticket_id, line_id],
                 )
             else:
-                give = Action(
-                    tool="payments_refund",
-                    args={
+                give = _write(
+                    "payments_refund",
+                    {
                         "order_id": order_id_full,
                         "line_id": line_id,
                         "amount": total,
                         "reason": f"Approved refund ({reason_rules})",
                     },
-                    key=["refund", ticket_id, line_id],
+                    ["refund", ticket_id, line_id],
                 )
             then_actions = [
                 give,
@@ -674,29 +649,29 @@ def decide(event, facts, reading):
 
         if move == "credit":
             actions.append(
-                Action(
-                    tool="payments_credit",
-                    args={
+                _write(
+                    "payments_credit",
+                    {
                         "order_id": order_id_full,
                         "line_id": line_id,
                         "amount": total,
                         "customer": order.get("customer"),
                         "reason": f"Credit ({reason_rules})",
                     },
-                    key=["credit", ticket_id, line_id],
+                    ["credit", ticket_id, line_id],
                 )
             )
         else:
             actions.append(
-                Action(
-                    tool="payments_refund",
-                    args={
+                _write(
+                    "payments_refund",
+                    {
                         "order_id": order_id_full,
                         "line_id": line_id,
                         "amount": total,
                         "reason": f"Refund ({reason_rules})",
                     },
-                    key=["refund", ticket_id, line_id],
+                    ["refund", ticket_id, line_id],
                 )
             )
         money_total += total
@@ -738,6 +713,7 @@ def on_error(event, message):
     ticket_id = payload.get("ticket_id") or payload.get("id")
     if not ticket_id:
         return Decision(actions=[], summary="could not handle", clauses=[])
+    # R14: a 503 is transient; the same note is safe to repeat with its idempotency key.
     note = _note(ticket_id, "The software could not finish this case (R11, R14).", "error")
     status = _status(ticket_id, "with_person")
     return Decision(
