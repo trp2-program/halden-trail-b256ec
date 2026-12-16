@@ -137,12 +137,7 @@ def _write(tool, args, key, else_on=None, else_actions=None):
 
 
 def _with_retry(tool, args, key, retries=MAX_RETRIES):
-    """R14: repeat the same call with the same idempotency key on 503 service_unavailable.
-
-    The innermost action retries the call itself; each outer action is what runs when the
-    action just inside it is refused with service_unavailable. The same tool, args and key
-    are used every time, so the retry is idempotent.
-    """
+    """R14: repeat the same call with the same idempotency key on 503 service_unavailable."""
     retry = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[])
     action = retry
     for _ in range(retries):
@@ -578,7 +573,6 @@ def decide(event, facts, reading):
     actions = list(notes)
     clauses = {"R15"}
     money_total = 0
-    approvals = []
     money_actions = []
 
     for res in results:
