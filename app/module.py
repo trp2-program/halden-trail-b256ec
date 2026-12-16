@@ -131,17 +131,22 @@ def _write(tool, args, key, else_on=None, else_actions=None):
     kwargs = {"tool": tool, "args": args, "key": key}
     if else_on:
         kwargs["else_on"] = else_on
-    if else_actions:
+    if else_actions is not None:
         kwargs["else_actions"] = else_actions
     return Action(**kwargs)
 
 
 def _with_retry(tool, args, key, retries=MAX_RETRIES):
-    """R14: repeat the same call with the same idempotency key on 503 service_unavailable."""
+    """R14: repeat the same call with the same idempotency key on 503 service_unavailable.
+
+    The innermost action retries the call itself; each outer action is what runs when the
+    action just inside it is refused with service_unavailable. The same tool, args and key
+    are used every time, so the retry is idempotent.
+    """
     retry = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[])
     action = retry
     for _ in range(retries):
-        action = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[retry])
+        action = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[action])
     return action
 
 
