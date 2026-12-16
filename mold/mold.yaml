@@ -1,5 +1,5 @@
 product_id: halden-trail-b256ec
-version: 1.0.0
+version: 1.1.0
 client_name: Halden Trail
 brief: We sell outdoor gear online and get about 400 return and refund requests a week. We want software
   that reads each request, checks the order, applies our returns policy, refunds or offers credit or an
@@ -9,15 +9,14 @@ brief: We sell outdoor gear online and get about 400 return and refund requests 
   my team touching them, with zero refunds that break the policy.
 rules:
 - id: R1
-  text: Unused items in original condition returned within 30 days of delivery get a full refund to the
-    original payment method.
-  params:
-    window_days: '30'
-    refund_to: original payment method
+  text: Unused items in original condition returned within 45 days of delivery get a full refund to the
+    original payment method if the order was delivered from November 15 to December 31; other orders keep
+    the 30-day window.
+  params: {}
   source:
-    person: ivy
-    question_id: q2
-    quote: day 0, so day 30 is inside a 30-day window and day 31 is outside
+    person: change order
+    question_id: halden-change-1
+    quote: Orders delivered from November 15 to December 31 get 45 days
   default: false
   reason: null
 - id: R2
@@ -107,15 +106,13 @@ rules:
   default: false
   reason: null
 - id: R10
-  text: 'Any single refund or credit above $250 waits for approval in #refund-approvals; $250 exactly
+  text: 'Any single refund or credit above $150 waits for approval in #refund-approvals; $150 exactly
     does not.'
-  params:
-    approval_threshold: '250'
-    approval_channel: '#refund-approvals'
+  params: {}
   source:
-    person: tomas
-    question_id: q4
-    quote: 'above $250 waits for approval in #refund-approvals. $250 exactly does not'
+    person: change order
+    question_id: halden-change-1
+    quote: the approval limit drops to $150
   default: false
   reason: null
 - id: R11
@@ -170,10 +167,92 @@ rules:
     quote: 'Test mode only: every payment call goes to the test payment system, never live money'
   default: false
   reason: null
+- id: R16
+  text: Store credit for late returns gets a 10% bonus on the credit amount, applied after the label fee.
+  params: {}
+  source:
+    person: change order
+    question_id: halden-change-1
+    quote: Store credit for late returns gets a 10% bonus on the credit amount
+  default: false
+  reason: null
 money:
+- condition: Halden Trail's error return
+  kind: flat_fee
+  outcome: Free return label; no label fee charged.
+  rule_id: R5
+  step: 1
+  unit: cents
+  value: 0
+  value_to: null
+- condition: Halden Trail's error return
+  kind: flat_fee
+  outcome: Original shipping fee refunded.
+  rule_id: R5
+  step: 2
+  unit: cents
+  value: 0
+  value_to: null
+- condition: non-Halden Trail's error return
+  kind: flat_fee
+  outcome: Original shipping fee not refunded.
+  rule_id: R5
+  step: 3
+  unit: cents
+  value: 0
+  value_to: null
+- condition: non-Halden Trail's error return
+  kind: flat_fee
+  outcome: $8 label fee deducted once.
+  rule_id: R5
+  step: 4
+  unit: cents
+  value: 800
+  value_to: null
+- condition: returned without parts
+  kind: percent_deduction
+  outcome: 15% deduction on that item.
+  rule_id: R7
+  step: 5
+  unit: percent
+  value: 15
+  value_to: null
+- condition: refund or credit cap
+  kind: cap
+  outcome: Never more than was paid for the returned items, less anything already refunded.
+  rule_id: R6
+  step: 6
+  unit: percent
+  value: 100
+  value_to: null
+- condition: late return store credit
+  kind: percent_bonus
+  outcome: 10% bonus on the credit amount, applied after the label fee.
+  rule_id: R16
+  step: 7
+  unit: percent
+  value: 10
+  value_to: null
+- condition: refund or credit requires approval
+  kind: approval_above
+  outcome: 'Any single refund or credit above $150 waits for approval in #refund-approvals; $150 exactly
+    does not.'
+  rule_id: R10
+  step: 1
+  unit: cents
+  value: 15000
+  value_to: null
 - condition: unused item
   kind: window
-  outcome: full refund to original payment method
+  outcome: Full refund to the original payment method if delivered from Nov 15 to Dec 31.
+  rule_id: R1
+  step: 1
+  unit: days
+  value: 1
+  value_to: 45
+- condition: unused item
+  kind: window
+  outcome: Standard 30-day return window.
   rule_id: R1
   step: 1
   unit: days
@@ -181,84 +260,29 @@ money:
   value_to: 30
 - condition: late return
   kind: window
-  outcome: store credit or exchange
+  outcome: Store credit or exchange, not refund.
   rule_id: R2
-  step: 2
+  step: 1
   unit: days
   value: 31
   value_to: 60
 - condition: late return
   kind: window
-  outcome: no return unless defective
+  outcome: No return unless R3 applies.
   rule_id: R2
-  step: 3
+  step: 1
   unit: days
   value: 61
   value_to: null
 - condition: defective item
   kind: window
-  outcome: replacement first, refund if out of stock or declined
+  outcome: Covered for 1 year from delivery, worn or not; offer replacement first, refund if out of stock
+    or declined.
   rule_id: R3
-  step: 4
+  step: 1
   unit: days
   value: 1
   value_to: 365
-- condition: not Halden Trail's error
-  kind: cap
-  outcome: shipping fee not refunded
-  rule_id: R5
-  step: 5
-  unit: percent
-  value: 0
-  value_to: null
-- condition: not Halden Trail's error
-  kind: cap
-  outcome: $8 label fee deducted once
-  rule_id: R5
-  step: 6
-  unit: cents
-  value: 800
-  value_to: null
-- condition: refund or credit
-  kind: cap
-  outcome: never more than was paid, less already refunded
-  rule_id: R6
-  step: 7
-  unit: percent
-  value: 100
-  value_to: null
-- condition: returned without parts
-  kind: cap
-  outcome: 15% deduction on that item
-  rule_id: R7
-  step: 8
-  unit: percent
-  value: 15
-  value_to: null
-- condition: any single refund or credit
-  kind: approval_above
-  outcome: 'wait for approval in #refund-approvals'
-  rule_id: R10
-  step: 9
-  unit: cents
-  value: 25000
-  value_to: null
-- condition: no refund decision
-  kind: cap
-  outcome: hand to a person
-  rule_id: R11
-  step: 10
-  unit: percent
-  value: 0
-  value_to: null
-- condition: more than 3 returns by same customer
-  kind: window
-  outcome: hand to a person
-  rule_id: R11
-  step: 11
-  unit: days
-  value: 1
-  value_to: 90
 services:
 - name: help desk
   used_for: return and refund requests
@@ -269,77 +293,85 @@ services:
 - name: test payment system
   used_for: test mode only payment calls
 decisions:
-- decision: refund_to_original_payment
-  reason: Unused in original condition, returned within 30 days
+- decision: Determine whether an order is inside the extended return window (Nov 15–Dec 31) or the standard
+    30‑day window, to compute the return deadline.
+  reason: The return window depends on the delivery date.
   rule_ids:
   - R1
-  - R6
-- decision: store_credit_or_exchange
-  reason: Late return on day 31 to day 60
+- decision: Check if the item is unused, in original condition, and returned within the applicable return
+    window (45 days from delivery if delivered from Nov 15 to Dec 31, otherwise 30 days).
+  reason: Full refund eligibility requires unused condition and timely return.
+  rule_ids:
+  - R1
+- decision: If outside the full-refund window but within day 31–60, offer store credit or exchange instead
+    of refund; after day 60, deny return unless defective.
+  reason: Late returns have different remedies.
   rule_ids:
   - R2
-  - R6
-- decision: no_return
-  reason: Return after day 60 unless defective
-  rule_ids:
-  - R2
-- decision: replacement_then_refund
-  reason: Defective item within 1 year
+- decision: If an item is defective in normal use within 1 year of delivery, offer replacement first;
+    if out of stock or declined, offer refund.
+  reason: Defective items have a one-year guarantee regardless of wear.
   rule_ids:
   - R3
-- decision: refuse_return
-  reason: Final-sale item not defective
+- decision: If the item is final sale, deny return unless defective.
+  reason: Final sale items are non-returnable except for defects.
   rule_ids:
   - R4
-- decision: free_label_refund_shipping
-  reason: Halden Trail's error
+- decision: Determine whether the return is due to Halden Trail’s error; if so, provide free label and
+    refund original shipping fee; otherwise, do not refund shipping fee and deduct $8 label fee once.
+  reason: Shipping and label costs depend on fault.
   rule_ids:
   - R5
-- decision: deduct_label_fee_no_shipping_refund
-  reason: Not Halden Trail's error
-  rule_ids:
-  - R5
-- decision: cap_refund_or_credit
-  reason: Never more than was paid, less already refunded
+- decision: Cap any refund or credit at the amount paid for the returned items less anything already refunded
+    on them.
+  reason: Refunds cannot exceed what was paid.
   rule_ids:
   - R6
-- decision: deduct_missing_parts
-  reason: Returned without parts sold with item
+- decision: If an item is returned without parts it was sold with, apply a 15% deduction on that item.
+  reason: Missing parts reduce the refundable value.
   rule_ids:
   - R7
-- decision: store_credit_only
-  reason: Gift recipient
+- decision: If the return is from a gift recipient, issue store credit only.
+  reason: Gift recipients cannot receive cash refunds.
   rule_ids:
   - R8
-- decision: ask_for_order_number_or_email
-  reason: Missing order number or matching email
+- decision: If the request lacks an order number or matching email, ask the customer for it and take no
+    other action.
+  reason: Return processing requires an order identifier or email.
   rule_ids:
   - R9
-- decision: wait_for_approval
-  reason: Single refund or credit above $250
+- decision: 'If a single refund or credit exceeds $150, wait for approval in #refund-approvals before
+    issuing it.'
+  reason: High-value refunds require human approval.
   rule_ids:
   - R10
-- decision: hand_to_person
-  reason: Injury/safety incident; legal threat; open payment dispute; more than 3 returns by same customer
-    in last 90 days; no refund decision
+- decision: Escalate to a human if the request involves injury/safety, legal threat, open payment dispute,
+    more than 3 returns by the same customer in 90 days, or if no refund decision is possible.
+  reason: These cases require human judgment or are outside automated handling.
   rule_ids:
   - R11
-- decision: refund_kit_part
-  reason: Kit part returned
+- decision: For a kit part, compute its refund as kit price × part list price ÷ sum of the kit’s list
+    prices.
+  reason: Kit parts are refunded proportionally.
   rule_ids:
   - R12
-- decision: reply_plain_and_short
-  reason: Replies must be plain, short, name clause, sign off
+- decision: When replying, use plain, short text, name the clause, and sign 'Halden Trail Support'.
+  reason: Consistent communication style is required.
   rule_ids:
   - R13
-- decision: retry_on_503
-  reason: Help desk service unavailable
+- decision: On help desk 503 service_unavailable, wait a moment and retry the same call with the same
+    idempotency key.
+  reason: Transient help desk errors should be retried idempotently.
   rule_ids:
   - R14
-- decision: test_mode_only
-  reason: Every payment call goes to test payment system
+- decision: In test mode, every payment call goes to the test payment system, never live money.
+  reason: Test mode prevents real payments.
   rule_ids:
   - R15
+- decision: For late-return store credit, apply a 10% bonus after the label fee.
+  reason: Late returns receive a credit bonus as an incentive.
+  rule_ids:
+  - R16
 success:
 - measure: how many routine tickets close without my team touching them
   target: at least 70% of routine tickets closed without a person
@@ -353,4 +385,23 @@ success:
     person: rosa
     question_id: q8
     quote: zero refunds that break the policy
-findings: []
+findings:
+- kind: below_zero
+  message: The fees can be larger than the item; the amount must stop at zero.
+  rule_ids:
+  - R5
+  - R5
+  - R5
+  - R5
+  - R7
+  - R16
+  example:
+    paid: 1
+    amount: -747
+- kind: windows_overlap
+  message: Day 1 falls in two windows with different outcomes.
+  rule_ids:
+  - R1
+  - R1
+  example:
+    day: 1
