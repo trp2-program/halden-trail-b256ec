@@ -41,7 +41,8 @@ def customer_text(event, read):
 
 
 def fetch(event, reading, read):
-    ticket_id = event["payload"].get("ticket_id") or event["payload"].get("id")
+    payload = event.get("payload") or {}
+    ticket_id = payload.get("ticket_id") or payload.get("id")
     facts = {
         "ticket": None,
         "ticket_error": None,
@@ -60,7 +61,7 @@ def fetch(event, reading, read):
         facts["ticket_error"] = _error_code(exc, "ticket_unknown")
         return facts
 
-    ticket = facts["ticket"]
+    ticket = facts["ticket"] or {}
     inner = ticket.get("ticket") or {}
     email = inner.get("email") or None
     order_id = inner.get("order_id") or ""
@@ -106,6 +107,33 @@ def _error_code(exc, fallback):
     if isinstance(code, str) and code:
         return code
     return fallback
+
+
+def _as_int(value, default=0):
+    """Coerce a service value to int safely; anything odd falls back to default."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(float(value.strip()))
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def _as_list(value):
+    """Coerce a service value to a list; anything odd becomes an empty list."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, tuple):
+        return list(value)
+    return []
 
 
 def _note(ticket_id, text, about):
@@ -166,15 +194,15 @@ def _order_of(facts):
 
 def _returns_count(facts):
     data = facts.get("returns") or {}
-    return int(data.get("count") or 0)
+    return _as_int(data.get("count"), 0)
 
 
 def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
     line_id = line.get("line_id") or line.get("sku") or ""
-    paid = int(line.get("paid") or 0)
-    refunded = int(line.get("refunded") or 0)
-    credited = int(line.get("credited") or 0)
-    remaining = int(line.get("remaining") or 0)
+    paid = _as_int(line.get("paid"))
+    refunded = _as_int(line.get("refunded"))
+    credited = _as_int(line.get("credited"))
+    remaining = _as_int(line.get("remaining"))
 
     gross = min(paid - refunded - credited, remaining)
     if gross <= 0:
@@ -213,7 +241,7 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
                     repl.else_actions.append(give)
                     repl.else_actions.append(_reply(
                         ticket,
-                        f"Replacement for the {line.get('name')} is out of stock, so we issued store credit of {usd(total)} (R3, R8)",
+                        f"Replacement for the {line.get('name')} is out of stock, so we issued store credit of {usd(total)}",
                         ["R3", "R8"],
                     ))
                 else:
@@ -230,7 +258,7 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
                     repl.else_actions.append(give)
                     repl.else_actions.append(_reply(
                         ticket,
-                        f"Replacement for the {line.get('name')} is out of stock, so we refunded {usd(total)} (R3, R6)",
+                        f"Replacement for the {line.get('name')} is out of stock, so we refunded {usd(total)}",
                         ["R3", "R6"],
                     ))
                 repl.else_actions.append(_status(ticket, "solved"))
@@ -242,12 +270,12 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
 def _compute(line, days, claims, gift, ht_error, order):
     line_id = line.get("line_id") or line.get("sku") or ""
     name = line.get("name") or line.get("sku")
-    paid = int(line.get("paid") or 0)
-    refunded = int(line.get("refunded") or 0)
-    credited = int(line.get("credited") or 0)
-    remaining = int(line.get("remaining") or 0)
+    paid = _as_int(line.get("paid"))
+    refunded = _as_int(line.get("refunded"))
+    credited = _as_int(line.get("credited"))
+    remaining = _as_int(line.get("remaining"))
     final_sale = bool(line.get("final_sale"))
-    parts = line.get("parts") or []
+    parts = _as_list(line.get("parts"))
 
     gross = min(paid - refunded - credited, remaining)
 
@@ -279,13 +307,16 @@ def _compute(line, days, claims, gift, ht_error, order):
 
     # R12 kit part proration — when a specific kit part is returned
     if parts and claims is not None and net_after > 0:
-        part_names = [p.get("name", "") for p in parts]
-        part_list = [int(p.get("list_price") or 0) for p in parts]
-        idx = best_match(claims.items if claims.items else [], part_names) if claims.items else None
-        if idx is not None and part_list[idx] > 0 and sum(part_list) > 0:
-            part_amount = share(paid, part_list[idx], sum(part_list))
-            net_after = min(net_after, part_amount)
-            rules.append("R12")
+        part_names = [p.get("name", "") for p in parts if isinstance(p, dict)]
+        part_list = [_as_int(p.get("list_price")) for p in parts if isinstance(p, dict)]
+        part_total = sum(part_list)
+        items_said = _as_list(claims.items)
+        if part_names and part_total > 0:
+            idx = best_match(items_said, part_names) if items_said else None
+            if idx is not None and part_list[idx] > 0:
+                part_amount = share(paid, part_list[idx], part_total)
+                net_after = min(net_after, part_amount)
+                rules.append("R12")
 
     # R5 label and shipping
     ship_line = None
@@ -293,7 +324,7 @@ def _compute(line, days, claims, gift, ht_error, order):
         if k == SHIP_LINE:
             ship_line = v
             break
-    ship_paid = int(ship_line.get("paid") or 0) if ship_line else 0
+    ship_paid = _as_int(ship_line.get("paid")) if ship_line else 0
     if ht_error:
         shipping_refund = ship_paid
         label_free = True
@@ -329,8 +360,12 @@ def _compute(line, days, claims, gift, ht_error, order):
 
 
 def decide(event, facts, reading):
-    ticket_id = event["payload"].get("ticket_id") or event["payload"].get("id")
+    payload = event.get("payload") or {}
+    ticket_id = payload.get("ticket_id") or payload.get("id")
     notes = []
+
+    if ticket_id is None:
+        return Decision(actions=[], summary="no ticket id", clauses=[])
 
     if reading is None:
         return _to_person(ticket_id, "The message could not be read; handing to a person.", ["R11"])
@@ -450,9 +485,6 @@ def decide(event, facts, reading):
             extra_notes=notes,
         )
 
-    # R15 test mode guard — always, payments calls go to the test payment system.
-    extra_clauses = {"R15"}
-
     delivered = order.get("delivered_on") or ""
     created = (inner.get("created_at") or "")[:10]
     if not delivered or not created:
@@ -511,7 +543,7 @@ def decide(event, facts, reading):
         )
 
     actions = list(notes)
-    clauses = set(extra_clauses)
+    clauses = {"R15"}
     money_total = 0
     approval_holder = None
 
@@ -526,7 +558,7 @@ def decide(event, facts, reading):
             actions.append(
                 _reply(
                     ticket_id,
-                    f"The {name} is a final-sale item and cannot be returned (R4)",
+                    f"The {name} is a final-sale item and cannot be returned",
                     ["R4"],
                 )
             )
@@ -537,7 +569,7 @@ def decide(event, facts, reading):
             actions.append(
                 _reply(
                     ticket_id,
-                    "A return after day 60 is not covered (R2, R3)",
+                    "A return after day 60 is not covered",
                     ["R2", "R3"],
                 )
             )
@@ -605,13 +637,13 @@ def decide(event, facts, reading):
                 give,
                 _reply(
                     ticket_id,
-                    f"We approved a {move} of {usd(total)} for the {name} ({reason_rules}, R10)",
+                    f"We approved a {move} of {usd(total)} for the {name}",
                     sorted(set(res["rules"]) | {"R10"}),
                 ),
                 _status(ticket_id, "solved"),
             ]
             if_rejected = [
-                _reply(ticket_id, "A colleague will contact you about the return (R10).", ["R10"]),
+                _reply(ticket_id, "A colleague will contact you about the return", ["R10"]),
                 _status(ticket_id, "with_person"),
             ]
             approval_holder = Approval(request=request, then=then_actions, if_rejected=if_rejected)
@@ -667,7 +699,7 @@ def decide(event, facts, reading):
             )
         )
     elif any(a.tool == "payments_replacement" for a in actions):
-        actions.append(_reply(ticket_id, "A replacement is on its way (R3).", ["R3"]))
+        actions.append(_reply(ticket_id, "A replacement is on its way", ["R3"]))
     else:
         actions.append(_reply(ticket_id, "Your return has been handled.", ["R13"]))
 
@@ -680,7 +712,8 @@ def decide(event, facts, reading):
 
 
 def on_error(event, message):
-    ticket_id = event["payload"].get("ticket_id") or event["payload"].get("id")
+    payload = event.get("payload") or {}
+    ticket_id = payload.get("ticket_id") or payload.get("id")
     if not ticket_id:
         return Decision(actions=[], summary="could not handle", clauses=[])
     note = _note(ticket_id, "The software could not finish this case (R11, R14).", "error")
