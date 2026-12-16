@@ -12,7 +12,7 @@ WARRANTY_R3 = 365
 RETURNS_WINDOW = 90
 RETURNS_MAX = 3
 LATE_BONUS_PCT = 10
-MAX_RETRIES = 3
+MAX_RETRIES = 5
 
 INJURY_WORDS = [
     "injury", "injured", "hurt", "safety", "unsafe", "accident", "burn", "broke my",
@@ -31,7 +31,7 @@ def customer_text(event, read):
     if not ticket_id:
         return None
     try:
-        ticket = read("helpdesk_get_ticket", ticket_id=ticket_id)
+        ticket = _read_retry(read, "helpdesk_get_ticket", ticket_id=ticket_id)
     except WorldError:
         return None
     if not isinstance(ticket, dict):
@@ -46,14 +46,7 @@ def customer_text(event, read):
 def _read_retry(read, tool, **args):
     """R14: the help desk may answer with 503 service_unavailable; repeat the same read."""
     last = None
-    for _ in range(MAX_RETRIES):
-        try:
-            return read(tool, **args)
-        except WorldError as exc:
-            last = exc
-            if _error_code(exc, "") != "service_unavailable":
-                raise
-    for _ in range(MAX_RETRIES):
+    for _ in range(MAX_RETRIES + 1):
         try:
             return read(tool, **args)
         except WorldError as exc:
@@ -61,6 +54,15 @@ def _read_retry(read, tool, **args):
             if _error_code(exc, "") != "service_unavailable":
                 raise
     raise last
+
+
+def _error_code(exc, fallback):
+    code = exc.args[0] if exc.args else None
+    if isinstance(code, dict):
+        code = code.get("code")
+    if isinstance(code, str) and code:
+        return code
+    return fallback
 
 
 def fetch(event, reading, read):
@@ -121,21 +123,11 @@ def fetch(event, reading, read):
 
 
 # ---------------------------------------------------------------------------
-# helpers
+# action builders
 # ---------------------------------------------------------------------------
 
 
-def _error_code(exc, fallback):
-    code = exc.args[0] if exc.args else None
-    if isinstance(code, dict):
-        code = code.get("code")
-    if isinstance(code, str) and code:
-        return code
-    return fallback
-
-
 def _write(tool, args, key, else_on=None, else_actions=None):
-    """R14: every write carries a stable key so a transient failure can be retried as-is."""
     kwargs = {"tool": tool, "args": args, "key": key}
     if else_on:
         kwargs["else_on"] = else_on
@@ -144,19 +136,39 @@ def _write(tool, args, key, else_on=None, else_actions=None):
     return Action(**kwargs)
 
 
-def _transient(tool, args, key, retries=MAX_RETRIES):
-    """R14: retry the same call with the same idempotency key when the desk is unavailable."""
-    inner = _write(tool, args, key)
-    action = inner
+def _with_retry(tool, args, key, retries=MAX_RETRIES):
+    """R14: repeat the same call with the same idempotency key on 503 service_unavailable."""
+    retry = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[])
+    action = retry
     for _ in range(retries):
-        action = _write(
-            tool,
-            args,
-            key,
-            else_on=["service_unavailable"],
-            else_actions=[inner],
-        )
+        action = _write(tool, args, key, else_on=["service_unavailable"], else_actions=[retry])
     return action
+
+
+def _note(ticket_id, text, about):
+    return _with_retry(
+        "helpdesk_note", {"ticket_id": ticket_id, "text": text}, ["note", ticket_id, about]
+    )
+
+
+def _reply(ticket_id, text, rules):
+    body = f"{text} ({', '.join(rules) if rules else 'R13'})\nHalden Trail Support"
+    return _with_retry("helpdesk_reply", {"ticket_id": ticket_id, "text": body}, ["reply", ticket_id])
+
+
+def _status(ticket_id, status):
+    return _with_retry(
+        "helpdesk_set_status",
+        {"ticket_id": ticket_id, "status": status},
+        ["status", ticket_id, status],
+    )
+
+
+def _to_person(ticket_id, why, rules, extra_notes=None):
+    actions = list(extra_notes or [])
+    actions.append(_note(ticket_id, why, "person"))
+    actions.append(_status(ticket_id, "with_person"))
+    return Decision(actions=actions, summary=why, clauses=list(rules))
 
 
 def _as_int(value, default=0):
@@ -182,32 +194,6 @@ def _as_list(value):
     if isinstance(value, tuple):
         return list(value)
     return []
-
-
-def _note(ticket_id, text, about):
-    return _transient(
-        "helpdesk_note", {"ticket_id": ticket_id, "text": text}, ["note", ticket_id, about]
-    )
-
-
-def _reply(ticket_id, text, rules):
-    body = f"{text} ({', '.join(rules) if rules else 'R13'})\nHalden Trail Support"
-    return _transient("helpdesk_reply", {"ticket_id": ticket_id, "text": body}, ["reply", ticket_id])
-
-
-def _status(ticket_id, status):
-    return _transient(
-        "helpdesk_set_status",
-        {"ticket_id": ticket_id, "status": status},
-        ["status", ticket_id, status],
-    )
-
-
-def _to_person(ticket_id, why, rules, extra_notes=None):
-    actions = list(extra_notes or [])
-    actions.append(_note(ticket_id, why, "person"))
-    actions.append(_status(ticket_id, "with_person"))
-    return Decision(actions=actions, summary=why, clauses=list(rules))
 
 
 def _text_lower(text):
@@ -236,11 +222,6 @@ def _full_refund_days(delivered_on):
     return WINDOW_STANDARD
 
 
-# ---------------------------------------------------------------------------
-# refund / credit / replacement builders
-# ---------------------------------------------------------------------------
-
-
 def _order_of(facts):
     data = facts.get("order") or {}
     return data.get("order") or {}
@@ -249,6 +230,11 @@ def _order_of(facts):
 def _returns_count(facts):
     data = facts.get("returns") or {}
     return _as_int(data.get("count"), 0)
+
+
+# ---------------------------------------------------------------------------
+# money evaluation
+# ---------------------------------------------------------------------------
 
 
 def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
@@ -283,11 +269,13 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
                         ["credit", ticket, line_id],
                     )
                     repl.else_actions.append(give)
-                    repl.else_actions.append(_reply(
-                        ticket,
-                        f"Replacement for the {line.get('name')} is out of stock, so we issued store credit of {usd(total)}",
-                        ["R3", "R8"],
-                    ))
+                    repl.else_actions.append(
+                        _reply(
+                            ticket,
+                            f"Replacement for the {line.get('name')} is out of stock, so we issued store credit of {usd(total)}",
+                            ["R3", "R8"],
+                        )
+                    )
                 else:
                     give = _write(
                         "payments_refund",
@@ -300,11 +288,13 @@ def _eval_line(line, days, reading_claims, gift, ht_error, order, ticket):
                         ["refund", ticket, line_id],
                     )
                     repl.else_actions.append(give)
-                    repl.else_actions.append(_reply(
-                        ticket,
-                        f"Replacement for the {line.get('name')} is out of stock, so we refunded {usd(total)}",
-                        ["R3", "R6"],
-                    ))
+                    repl.else_actions.append(
+                        _reply(
+                            ticket,
+                            f"Replacement for the {line.get('name')} is out of stock, so we refunded {usd(total)}",
+                            ["R3", "R6"],
+                        )
+                    )
                 repl.else_actions.append(_status(ticket, "solved"))
         return {"kind": "replacement", "actions": [repl], "total": 0, "line": line}
 
@@ -341,7 +331,7 @@ def _compute(line, days, claims, gift, ht_error, order):
 
     deduction = 0
     if parts and claims is not None:
-        if claims.missing_parts or (claims.defective and not claims.missing_parts):
+        if claims.missing_parts:
             deduction = percent(gross, 15)
             rules.append("R7")
     net_after = gross - deduction
@@ -425,7 +415,9 @@ def decide(event, facts, reading):
     if facts.get("ticket_error") == "ticket_unknown":
         return _to_person(ticket_id, "Ticket unknown; cannot decide (R11).", ["R11"])
     if facts.get("ticket_error"):
-        return _to_person(ticket_id, "The help desk could not be read; handing to a person (R14, R11).", ["R14", "R11"])
+        return _to_person(
+            ticket_id, "The help desk could not be read; handing to a person (R14, R11).", ["R14", "R11"]
+        )
 
     ticket = facts.get("ticket") or {}
     inner = ticket.get("ticket") or {}
@@ -581,7 +573,8 @@ def decide(event, facts, reading):
     actions = list(notes)
     clauses = {"R15"}
     money_total = 0
-    approval_holder = None
+    approvals = []
+    money_actions = []
 
     for res in results:
         kind = res["kind"]
@@ -634,96 +627,75 @@ def decide(event, facts, reading):
         move = "credit" if kind == "credit" else "refund"
         reason_rules = ", ".join(sorted(set(res["rules"])))
 
-        if total > APPROVAL_ABOVE:
-            request = _write(
-                "teamchat_request_approval",
+        if move == "credit":
+            give = _write(
+                "payments_credit",
                 {
-                    "channel": "refund-approvals",
-                    "subject": ticket_id,
+                    "order_id": order_id_full,
+                    "line_id": line_id,
                     "amount": total,
-                    "reason": f"{move} {usd(total)} for {name} ({reason_rules})",
+                    "customer": order.get("customer"),
+                    "reason": f"{'Approved credit' if total > APPROVAL_ABOVE else 'Credit'} ({reason_rules})",
                 },
-                ["approval", ticket_id, line_id],
+                ["credit", ticket_id, line_id],
             )
-            if move == "credit":
-                give = _write(
-                    "payments_credit",
+        else:
+            give = _write(
+                "payments_refund",
+                {
+                    "order_id": order_id_full,
+                    "line_id": line_id,
+                    "amount": total,
+                    "reason": f"{'Approved refund' if total > APPROVAL_ABOVE else 'Refund'} ({reason_rules})",
+                },
+                ["refund", ticket_id, line_id],
+            )
+        money_actions.append((give, total, move, name, res, line_id))
+        money_total += total
+        clauses.update(res["rules"])
+
+        if total > APPROVAL_ABOVE:
+            clauses.add("R10")
+
+    if clauses & {"R10"}:
+        request = None
+        then_actions = []
+        for give, total, move, name, res, line_id in money_actions:
+            if total > APPROVAL_ABOVE and request is None:
+                request = _write(
+                    "teamchat_request_approval",
                     {
-                        "order_id": order_id_full,
-                        "line_id": line_id,
+                        "channel": "refund-approvals",
+                        "subject": ticket_id,
                         "amount": total,
-                        "customer": order.get("customer"),
-                        "reason": f"Approved credit ({reason_rules})",
+                        "reason": f"{move} {usd(total)} for {name} ({', '.join(sorted(set(res['rules'])))})",
                     },
-                    ["credit", ticket_id, line_id],
+                    ["approval", ticket_id, line_id],
                 )
-            else:
-                give = _write(
-                    "payments_refund",
-                    {
-                        "order_id": order_id_full,
-                        "line_id": line_id,
-                        "amount": total,
-                        "reason": f"Approved refund ({reason_rules})",
-                    },
-                    ["refund", ticket_id, line_id],
-                )
-            then_actions = [
-                give,
+            then_actions.append(give)
+            then_actions.append(
                 _reply(
                     ticket_id,
                     f"We approved a {move} of {usd(total)} for the {name}",
                     sorted(set(res["rules"]) | {"R10"}),
-                ),
-                _status(ticket_id, "solved"),
-            ]
-            if_rejected = [
-                _reply(ticket_id, "A colleague will contact you about the return", ["R10"]),
-                _status(ticket_id, "with_person"),
-            ]
-            approval_holder = Approval(request=request, then=then_actions, if_rejected=if_rejected)
-            clauses.update({"R10"})
-            continue
-
-        if move == "credit":
-            actions.append(
-                _write(
-                    "payments_credit",
-                    {
-                        "order_id": order_id_full,
-                        "line_id": line_id,
-                        "amount": total,
-                        "customer": order.get("customer"),
-                        "reason": f"Credit ({reason_rules})",
-                    },
-                    ["credit", ticket_id, line_id],
                 )
             )
-        else:
-            actions.append(
-                _write(
-                    "payments_refund",
-                    {
-                        "order_id": order_id_full,
-                        "line_id": line_id,
-                        "amount": total,
-                        "reason": f"Refund ({reason_rules})",
-                    },
-                    ["refund", ticket_id, line_id],
-                )
-            )
-        money_total += total
-        clauses.update(res["rules"])
-
-    if approval_holder is not None:
+        then_actions.append(_status(ticket_id, "solved"))
+        if_rejected = [
+            _reply(ticket_id, "A colleague will contact you about the return", ["R10"]),
+            _status(ticket_id, "with_person"),
+        ]
         pre = list(notes)
         pre.append(_note(ticket_id, "Waiting for approval in #refund-approvals (R10).", "approval"))
         return Decision(
             actions=pre,
-            approval=approval_holder,
+            approval=Approval(request=request, then=then_actions, if_rejected=if_rejected),
             summary="waiting for approval",
-            clauses=sorted(clauses | {"R10"}),
+            clauses=sorted(clauses),
         )
+
+    for give, total, move, name, res, line_id in money_actions:
+        actions.append(give)
 
     if money_total > 0:
         actions.append(
@@ -751,7 +723,6 @@ def on_error(event, message):
     ticket_id = payload.get("ticket_id") or payload.get("id")
     if not ticket_id:
         return Decision(actions=[], summary="could not handle", clauses=[])
-    # R14: a 503 is transient; the same note and status are safe to repeat with their keys.
     note = _note(ticket_id, "The software could not finish this case (R11, R14).", "error")
     status = _status(ticket_id, "with_person")
     return Decision(
