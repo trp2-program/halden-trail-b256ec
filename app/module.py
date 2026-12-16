@@ -12,6 +12,7 @@ WARRANTY_R3 = 365
 RETURNS_WINDOW = 90
 RETURNS_MAX = 3
 LATE_BONUS_PCT = 10
+MAX_RETRIES = 3
 
 INJURY_WORDS = [
     "injury", "injured", "hurt", "safety", "unsafe", "accident", "burn", "broke my",
@@ -42,6 +43,26 @@ def customer_text(event, read):
     return text or ""
 
 
+def _read_retry(read, tool, **args):
+    """R14: the help desk may answer with 503 service_unavailable; repeat the same read."""
+    last = None
+    for _ in range(MAX_RETRIES):
+        try:
+            return read(tool, **args)
+        except WorldError as exc:
+            last = exc
+            if _error_code(exc, "") != "service_unavailable":
+                raise
+    for _ in range(MAX_RETRIES):
+        try:
+            return read(tool, **args)
+        except WorldError as exc:
+            last = exc
+            if _error_code(exc, "") != "service_unavailable":
+                raise
+    raise last
+
+
 def fetch(event, reading, read):
     payload = event.get("payload") or {}
     ticket_id = payload.get("ticket_id") or payload.get("id")
@@ -58,7 +79,7 @@ def fetch(event, reading, read):
         facts["ticket_error"] = "ticket_unknown"
         return facts
     try:
-        facts["ticket"] = read("helpdesk_get_ticket", ticket_id=ticket_id)
+        facts["ticket"] = _read_retry(read, "helpdesk_get_ticket", ticket_id=ticket_id)
     except WorldError as exc:
         facts["ticket_error"] = _error_code(exc, "ticket_unknown")
         return facts
@@ -69,7 +90,7 @@ def fetch(event, reading, read):
     order_id = inner.get("order_id") or ""
     if not order_id and email:
         try:
-            found = read("payments_find_orders", query=email)
+            found = _read_retry(read, "payments_find_orders", query=email)
             ids = (found or {}).get("order_ids") or []
             if ids:
                 order_id = ids[0]
@@ -77,7 +98,7 @@ def fetch(event, reading, read):
             facts["order_error"] = _error_code(exc, "order_unknown")
     if order_id:
         try:
-            facts["order"] = read("payments_get_order", order_id=order_id)
+            facts["order"] = _read_retry(read, "payments_get_order", order_id=order_id)
         except WorldError as exc:
             facts["order_error"] = _error_code(exc, "order_unknown")
 
@@ -86,14 +107,14 @@ def fetch(event, reading, read):
         customer = order.get("customer")
         if customer:
             try:
-                facts["returns"] = read(
-                    "helpdesk_customer_returns", customer=customer, days=RETURNS_WINDOW
+                facts["returns"] = _read_retry(
+                    read, "helpdesk_customer_returns", customer=customer, days=RETURNS_WINDOW
                 )
             except WorldError as exc:
                 facts["returns_error"] = _error_code(exc, "unavailable")
 
     try:
-        facts["policy_pages"] = read("policy_list").get("pages") or []
+        facts["policy_pages"] = _read_retry(read, "policy_list").get("pages") or []
     except WorldError:
         facts["policy_pages"] = []
     return facts
@@ -123,7 +144,7 @@ def _write(tool, args, key, else_on=None, else_actions=None):
     return Action(**kwargs)
 
 
-def _transient(tool, args, key, retries=2):
+def _transient(tool, args, key, retries=MAX_RETRIES):
     """R14: retry the same call with the same idempotency key when the desk is unavailable."""
     inner = _write(tool, args, key)
     action = inner
