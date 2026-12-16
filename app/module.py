@@ -21,17 +21,23 @@ LEGAL_WORDS = [
 
 
 def customer_text(event, read):
-    kind = event.get("kind") if isinstance(event, dict) else None
-    if kind not in ("ticket.received", "message.received", "helpdesk.ticket"):
+    if not isinstance(event, dict):
         return None
-    ticket_id = event["payload"].get("ticket_id") or event["payload"].get("id")
+    payload = event.get("payload") or {}
+    ticket_id = payload.get("ticket_id") or payload.get("id")
     if not ticket_id:
         return None
     try:
         ticket = read("helpdesk_get_ticket", ticket_id=ticket_id)
     except WorldError:
         return None
-    return ticket.get("text") or ""
+    if not isinstance(ticket, dict):
+        return None
+    text = ticket.get("text")
+    if not text:
+        inner = ticket.get("ticket") or {}
+        text = inner.get("text")
+    return text or ""
 
 
 def fetch(event, reading, read):
@@ -78,7 +84,7 @@ def fetch(event, reading, read):
         if customer:
             try:
                 facts["returns"] = read(
-                    "helpdesk_customer_returns", customer=customer, days=RETURNS_WINDOW
+                    helpdesk_customer_returns, customer=customer, days=RETURNS_WINDOW
                 )
             except WorldError as exc:
                 facts["returns_error"] = _error_code(exc, "unavailable")
@@ -376,7 +382,7 @@ def decide(event, facts, reading):
     if inner.get("status") == "solved":
         return Decision(actions=[], summary="already solved", clauses=[])
 
-    text = ticket.get("text") or ""
+    text = ticket.get("text") or inner.get("text") or ""
 
     # R9 identity gate
     order_id = inner.get("order_id") or ""
